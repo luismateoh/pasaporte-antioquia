@@ -1018,7 +1018,7 @@ dialog::backdrop { background: rgba(23, 35, 28, .52); backdrop-filter: blur(2px)
       </div>
 
       <div class="sh-stage">
-        <canvas id="shCanvas" class="sh-canvas" width="1080" height="1920"></canvas>
+        <canvas id="shCanvas" class="sh-canvas" width="2160" height="3840"></canvas>
       </div>
     </div>
     <div class="dlg-foot zd-foot">
@@ -1902,7 +1902,9 @@ dialog::backdrop { background: rgba(23, 35, 28, .52); backdrop-filter: blur(2px)
   let shLayout = 1; // semilla de la hoja: nueva en cada apertura, así ninguna imagen sale igual a otra
   let shCustomOrder = [];
   const miniCache = new Map();
+  const fullCache = new Map();
   let hillsImgPromise = null;
+  let shRenderSeq = 0;
 
   const EXTRA_ANCHOR = {
     'canon-del-rio-claro': 'san-luis',
@@ -1952,6 +1954,19 @@ dialog::backdrop { background: rgba(23, 35, 28, .52); backdrop-filter: blur(2px)
       im.src = `assets/sellos-mini/${id}.webp`;
     });
     miniCache.set(id, p);
+    return p;
+  }
+
+  function loadFullImg(id) {
+    if (fullCache.has(id)) return fullCache.get(id);
+    const p = new Promise(resolve => {
+      const im = new Image();
+      im.crossOrigin = 'anonymous';
+      im.onload = () => resolve(im);
+      im.onerror = () => loadMiniImg(id).then(resolve);
+      im.src = `assets/sellos/${id}.webp`;
+    });
+    fullCache.set(id, p);
     return p;
   }
 
@@ -2730,13 +2745,10 @@ dialog::backdrop { background: rgba(23, 35, 28, .52); backdrop-filter: blur(2px)
     ctx.restore();
   }
 
-  async function renderShareCanvas() {
+  async function renderShareCanvas({ hd = false } = {}) {
+    const seq = ++shRenderSeq;
     const W = 1080, H = shFmt === 'story' ? 1920 : 1080;
-    if (shCanvas.width !== W) shCanvas.width = W;
-    if (shCanvas.height !== H) shCanvas.height = H;
-    const ctx = shCanvas.getContext('2d');
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+    const SH_SCALE = 2; // 2160×3840 (Historia) o 2160×2160 (Cuadrado) para texto y sellos nítidos al hacer zoom
 
     const c = counts();
     const achs = evalAchs(c);
@@ -2746,12 +2758,22 @@ dialog::backdrop { background: rgba(23, 35, 28, .52); backdrop-filter: blur(2px)
     const lim = getShareLimits();
     const shownPlaces = activeList.slice(0, lim.total);
 
-    // Pre-cargar miniaturas y paisaje ilustrado
+    // Pre-cargar ilustraciones (1024px en HD o si ya están en caché; 256px para vista previa inmediata) y paisaje
     const [hillsImg, ...imgEntries] = await Promise.all([
       shHills ? loadHillsImg() : null,
-      ...shownPlaces.map(async p => [p.id, await loadMiniImg(p.id)]),
+      ...shownPlaces.map(async (p, i) => [p.id, await ((hd || fullCache.has(p.id)) && i < 36 ? loadFullImg(p.id) : loadMiniImg(p.id))]),
+      document.fonts?.ready.catch(() => null),
     ]);
-    const imgs = Object.fromEntries(imgEntries);
+    if (seq !== shRenderSeq) return;
+    const imgs = Object.fromEntries(imgEntries.filter(Array.isArray));
+
+    const pw = W * SH_SCALE, ph = H * SH_SCALE;
+    if (shCanvas.width !== pw) shCanvas.width = pw;
+    if (shCanvas.height !== ph) shCanvas.height = ph;
+    const ctx = shCanvas.getContext('2d');
+    ctx.setTransform(SH_SCALE, 0, 0, SH_SCALE, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
     drawPassportBackdrop(ctx, W, H, c, achs, hillsImg);
     const padX = 68, innerW = W - padX * 2;
@@ -2855,6 +2877,16 @@ dialog::backdrop { background: rgba(23, 35, 28, .52); backdrop-filter: blur(2px)
 
       if (shAchs) drawAchRibbon(ctx, achs, padX, ribbonY, innerW);
     }
+
+    // Mejora silenciosa a 1024px en segundo plano para que Compartir/Descargar ya tenga arte HD listo sin demorar el gesto táctil
+    if (!hd && shownPlaces.length) {
+      const pending = shownPlaces.slice(0, 36).filter(p => !fullCache.has(p.id));
+      if (pending.length) {
+        Promise.all(pending.map(p => loadFullImg(p.id))).then(() => {
+          if (seq === shRenderSeq && shDlg.open) renderShareCanvas({ hd: true });
+        });
+      }
+    }
   }
 
   function getShareSummaryText() {
@@ -2923,14 +2955,42 @@ dialog::backdrop { background: rgba(23, 35, 28, .52); backdrop-filter: blur(2px)
     renderShareCanvas();
   });
 
-  function downloadSharePng() {
+  function saveBlobPng(blob, filename) {
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.download = `pasaporte-antioquia-${shFmt}-${todayISO()}.png`;
-    a.href = shCanvas.toDataURL('image/png');
+    a.download = filename;
+    a.href = url;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    toast('Imagen descargada lista para publicar', 'download');
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    toast('Imagen HD descargada lista para publicar', 'download');
+  }
+
+  async function exportShareBlob() {
+    await renderShareCanvas({ hd: true });
+    return new Promise(res => shCanvas.toBlob(res, 'image/png'));
+  }
+
+  async function downloadSharePng() {
+    const btn = $('shDownloadBtn');
+    btn.disabled = true;
+    try {
+      const blob = await exportShareBlob();
+      const name = `pasaporte-antioquia-${shFmt}-${todayISO()}.png`;
+      if (blob) saveBlobPng(blob, name);
+      else {
+        const a = document.createElement('a');
+        a.download = name;
+        a.href = shCanvas.toDataURL('image/png');
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        toast('Imagen HD descargada lista para publicar', 'download');
+      }
+    } finally {
+      btn.disabled = !buildSharePlaceList().allVisited.length;
+    }
   }
 
   $('shDownloadBtn').addEventListener('click', downloadSharePng);
@@ -2946,25 +3006,30 @@ dialog::backdrop { background: rgba(23, 35, 28, .52); backdrop-filter: blur(2px)
   });
 
   $('shShareBtn').addEventListener('click', async () => {
-    await renderShareCanvas();
-    const blob = await new Promise(res => shCanvas.toBlob(res, 'image/png'));
-    if (!blob) return downloadSharePng();
-    const file = new File([blob], `pasaporte-antioquia-${shFmt}.png`, { type: 'image/png' });
-    const shareData = {
-      title: 'Mi Pasaporte de Antioquia',
-      text: getShareSummaryText(),
-      files: [file],
-    };
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try {
-        await navigator.share(shareData);
-        toast('Pasaporte compartido', 'check');
-        return;
-      } catch (err) {
-        if (err && err.name === 'AbortError') return;
+    const btn = $('shShareBtn');
+    btn.disabled = true;
+    try {
+      const blob = await exportShareBlob();
+      if (!blob) return downloadSharePng();
+      const file = new File([blob], `pasaporte-antioquia-${shFmt}.png`, { type: 'image/png' });
+      const shareData = {
+        title: 'Mi Pasaporte de Antioquia',
+        text: getShareSummaryText(),
+        files: [file],
+      };
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share(shareData);
+          toast('Pasaporte compartido', 'check');
+          return;
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+        }
       }
+      saveBlobPng(blob, `pasaporte-antioquia-${shFmt}-${todayISO()}.png`);
+    } finally {
+      btn.disabled = !buildSharePlaceList().allVisited.length;
     }
-    downloadSharePng();
   });
 
   render();
