@@ -243,11 +243,13 @@ h1, h2, h3, p { margin: 0; }
 @media (max-width: 767px), (pointer: coarse) { .btn-sm { min-height: 44px; } }
 .btn-primary { background: var(--ant-deep); border-color: var(--ant-deep); color: #ffffff; }
 .btn-danger { color: var(--danger); border-color: #e2b4b0; }
+.btn-danger-fill { background: var(--danger); border-color: var(--danger); color: #ffffff; }
 .btn-ghost { border-color: transparent; background: transparent; }
 @media (hover: hover) {
   .btn:hover { background: var(--wash); border-color: var(--ant-deep); }
   .btn-primary:hover { background: var(--ant-green); border-color: var(--ant-green); color: #ffffff; }
   .btn-danger:hover { background: var(--danger-wash); border-color: var(--danger); }
+  .btn-danger-fill:hover { background: #931e18; border-color: #931e18; color: #ffffff; }
   .btn-ghost:hover { background: var(--wash); border-color: transparent; }
 }
 
@@ -910,6 +912,7 @@ dialog::backdrop { background: rgba(23, 35, 28, .52); backdrop-filter: blur(2px)
     <div class="foot-actions od-cluster">
       <button type="button" class="btn btn-sm" id="exportBtn" data-ic="download">Exportar</button>
       <button type="button" class="btn btn-sm" id="importBtn" data-ic="upload">Importar</button>
+      <button type="button" class="btn btn-sm btn-danger" id="resetBtn" data-ic="reset">Restablecer</button>
       <input type="file" id="importFile" accept="application/json,.json" hidden>
     </div>
   </footer>
@@ -1031,6 +1034,24 @@ dialog::backdrop { background: rgba(23, 35, 28, .52); backdrop-filter: blur(2px)
   </div>
 </dialog>
 
+<!-- confirmación para restablecer el pasaporte -->
+<dialog id="resetDlg" aria-labelledby="rsTitle" aria-describedby="rsText">
+  <div class="dlg">
+    <div class="dlg-head">
+      <h2 class="od-fill" id="rsTitle">Restablecer pasaporte</h2>
+      <button type="button" class="icon-btn" id="rsClose" aria-label="Cerrar" data-ic="close"></button>
+    </div>
+    <div class="dlg-body">
+      <p id="rsText"></p>
+    </div>
+    <div class="dlg-foot">
+      <span class="spacer" aria-hidden="true"></span>
+      <button type="button" class="btn" id="rsCancel">Cancelar</button>
+      <button type="button" class="btn btn-danger-fill" id="rsConfirm" data-ic="reset">Sí, restablecer</button>
+    </div>
+  </div>
+</dialog>
+
 <!-- hoja de impresión limpia (solo para @media print) -->
 <div id="printSheet" class="print-sheet-box" aria-hidden="true">
   <div class="print-sheet-inner">
@@ -1128,6 +1149,7 @@ dialog::backdrop { background: rgba(23, 35, 28, .52); backdrop-filter: blur(2px)
     award: 'M12 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12ZM8.5 14l-1.5 8 5-3 5 3-1.5-8',
     copy: 'M9 9h10v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1',
     shuffle: 'M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5',
+    reset: 'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5',
     chevronLeft: 'M15 19l-7-7 7-7',
     chevronRight: 'M9 5l7 7-7 7',
   };
@@ -1494,6 +1516,7 @@ dialog::backdrop { background: rgba(23, 35, 28, .52); backdrop-filter: blur(2px)
     const subTag = ui.sub !== 'todas' ? ` en ${SUB[ui.sub].n}` : '';
     $('resultLine').textContent = (shown === 1 ? 'Mostrando 1 lugar' : `Mostrando ${shown} lugares`) + subTag;
     $('filterResetBtn').hidden = !hasFilter;
+    $('resetBtn').disabled = !Object.keys(state.visits).length && !state.traveler;
   }
 
   // ---------- filtros ----------
@@ -1636,6 +1659,44 @@ dialog::backdrop { background: rgba(23, 35, 28, .52); backdrop-filter: blur(2px)
       toast('Ese archivo no es una copia del pasaporte. Usa uno creado con Exportar.', 'alert');
     }
     $('importBtn').focus();
+  });
+
+  // ---------- restablecer pasaporte ----------
+  const rsDlg = $('resetDlg');
+  $('resetBtn').addEventListener('click', () => {
+    const n = Object.keys(state.visits).length;
+    $('rsText').textContent = n
+      ? `Se quitarán ${n === 1 ? 'tu sello marcado' : `tus ${n} sellos marcados`} en este navegador. Si quieres guardar una copia, usa Exportar antes.`
+      : 'Se borrará el nombre de viajero guardado en este navegador.';
+    rsDlg.showModal();
+    requestAnimationFrame(() => $('rsCancel').focus());
+  });
+  $('rsClose').addEventListener('click', () => rsDlg.close());
+  $('rsCancel').addEventListener('click', () => rsDlg.close());
+  $('rsConfirm').addEventListener('click', () => {
+    const prev = { visits: { ...state.visits }, traveler: state.traveler };
+    state.visits = {};
+    state.traveler = '';
+    shCustomOrder = [];
+    shSeed = 0;
+    nextId = null;
+    persist();
+    render();
+    rsDlg.close();
+    toast('Pasaporte restablecido', 'reset', {
+      label: 'Deshacer',
+      run: () => {
+        state.visits = prev.visits;
+        state.traveler = prev.traveler;
+        nextId = null;
+        persist();
+        render();
+        toast('Sellos restaurados', 'check');
+      },
+    });
+  });
+  rsDlg.addEventListener('close', () => {
+    ($('resetBtn').disabled ? $('exportBtn') : $('resetBtn')).focus();
   });
 
   // ---------- visor ampliado e impresión ----------
@@ -2931,6 +2992,7 @@ dialog::backdrop { background: rgba(23, 35, 28, .52); backdrop-filter: blur(2px)
   $('shName').addEventListener('input', e => {
     state.traveler = e.target.value.slice(0, 28);
     persist();
+    $('resetBtn').disabled = !Object.keys(state.visits).length && !state.traveler;
     renderShareCanvas();
   });
   $('shShuffleBtn').addEventListener('click', () => {
